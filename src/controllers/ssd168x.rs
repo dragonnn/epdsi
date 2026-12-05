@@ -142,9 +142,9 @@ pub enum Ssd168xRefreshMode {
     /// Partial display update using the controller's built-in fast LUT
     /// (`UPDATE_DISPLAY_CTRL2 = 0xFF` on SSD1680, `0xFC` on SSD1681).
     ///
-    /// On SSD1680, the trigger is preceded by a hard reset and `BORDER_WAVEFORM_CONTROL = 0x80`,
+    /// By default, SSD1680 sends a hard reset and `BORDER_WAVEFORM_CONTROL = 0x80` before the trigger,
     /// matching Good Display's own `EPD_Dis_Part`/`EPD_Dis_PartAll` reference for
-    /// `GDEM0213B74`/`GDEY0266T90`/`GDEY0266Z90`.
+    /// `GDEM0213B74` and `GDEY0266T90`. See [`Ssd1680Controller::with_partial_reset`].
     ///
     /// **Monochrome panels only** (e.g. `GDEM0213B74`). The fast LUT does not exist for colour
     /// panels: the red pigment has no differential waveform, so on a Tri-Color panel this runs at
@@ -222,6 +222,7 @@ pub struct Ssd168xController {
     height: u32,
     variant: Ssd168xVariant,
     refresh_mode: Ssd168xRefreshMode,
+    reset_before_partial_refresh: bool,
     vcom: Option<u8>,
     gate_voltage: Option<u8>,
     custom_lut: Option<&'static [u8]>,
@@ -267,6 +268,15 @@ impl Ssd1680Controller {
     /// Returns current display refresh mode.
     pub fn refresh_mode(&self) -> Ssd168xRefreshMode {
         self.inner.refresh_mode()
+    }
+
+    /// Selects whether partial refresh triggers pulse RST. Defaults to `true`.
+    ///
+    /// Disable this to preserve RAM and panel settings loaded before a partial refresh.
+    /// Initialization still pulses RST.
+    pub fn with_partial_reset(mut self, enabled: bool) -> Self {
+        self.inner = self.inner.with_partial_reset(enabled);
+        self
     }
 
     /// Builds a controller from a panel type, reading its dimensions and register
@@ -469,6 +479,7 @@ impl Ssd168xController {
             height,
             variant: Ssd168xVariant::Ssd1680,
             refresh_mode: Ssd168xRefreshMode::default(),
+            reset_before_partial_refresh: true,
             vcom: None,
             gate_voltage: None,
             custom_lut: None,
@@ -483,6 +494,7 @@ impl Ssd168xController {
             height,
             variant: Ssd168xVariant::Ssd1681,
             refresh_mode: Ssd168xRefreshMode::default(),
+            reset_before_partial_refresh: true,
             vcom: None,
             gate_voltage: None,
             custom_lut: None,
@@ -507,6 +519,7 @@ impl Ssd168xController {
             height,
             variant,
             refresh_mode: Ssd168xRefreshMode::default(),
+            reset_before_partial_refresh: true,
             vcom: None,
             gate_voltage: None,
             custom_lut: None,
@@ -544,6 +557,12 @@ impl Ssd168xController {
     /// Returns current display refresh mode.
     pub fn refresh_mode(&self) -> Ssd168xRefreshMode {
         self.refresh_mode
+    }
+
+    /// Configures the SSD1680 partial refresh reset. Initialization always resets the panel.
+    pub fn with_partial_reset(mut self, enabled: bool) -> Self {
+        self.reset_before_partial_refresh = enabled;
+        self
     }
 
     /// Builds a controller from a panel type, reading its dimensions and register
@@ -1089,7 +1108,9 @@ where
                 // no speed benefit either way, so applying the same preamble here keeps one
                 // shared code path instead of a per-panel branch.
                 if self.refresh_mode == Ssd168xRefreshMode::Partial {
-                    bus.hard_reset(delay, 10).await?;
+                    if self.reset_before_partial_refresh {
+                        bus.hard_reset(delay, 10).await?;
+                    }
                     bus.send_command_with_data(cmd::BORDER_WAVEFORM_CONTROL, &[0x80])
                         .await?;
                 }

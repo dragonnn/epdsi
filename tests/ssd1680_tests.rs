@@ -3,6 +3,7 @@
 //! targets library code only. Dual-mode: runs under both `cargo test` (blocking) and
 //! `cargo test --no-default-features --features graphics` (async) — see `tests/support/mod.rs`.
 
+use embedded_hal_mock::eh1::digital::{Mock as DigitalMock, State, Transaction};
 use epdsi::prelude::*;
 
 mod support;
@@ -101,7 +102,13 @@ epd_test!(
 async fn ssd1680_trigger_refresh_full_and_partial_body() {
     let bus_backend = RecordingSpiBus::new();
     let dc = TestDc(&bus_backend);
-    let mut bus = SpiBusWrapper::new(&bus_backend, dc, DummyPin, DummyPin);
+    let reset_pulse = [
+        Transaction::set(State::High),
+        Transaction::set(State::Low),
+        Transaction::set(State::High),
+    ];
+    let mut reset = DigitalMock::new(&reset_pulse);
+    let mut bus = SpiBusWrapper::new(&bus_backend, dc, reset.clone(), DummyPin);
     let mut delay = DummyDelay;
 
     // Full mode (default)
@@ -134,24 +141,37 @@ async fn ssd1680_trigger_refresh_full_and_partial_body() {
         .trigger_refresh(&mut bus, &mut delay)
         .await
         .unwrap();
-    assert_eq!(
-        bus_backend.records.borrow().clone(),
-        vec![
-            // Partial-trigger preamble (hard reset has no SPI traffic; only the
-            // BORDER_WAVEFORM_CONTROL write that follows it does).
-            SpiRecord::Command(0x3C),
-            SpiRecord::Data(vec![0x80]),
-            SpiRecord::Command(0x22),
-            SpiRecord::Data(vec![0xE0]),
-            SpiRecord::Command(0x20),
-            SpiRecord::Command(0x22),
-            SpiRecord::Data(vec![0xFF]),
-            SpiRecord::Command(0x20),
-            SpiRecord::Command(0x22),
-            SpiRecord::Data(vec![0x83]),
-            SpiRecord::Command(0x20),
-        ]
-    );
+    reset.done();
+    let partial_commands = vec![
+        SpiRecord::Command(0x3C),
+        SpiRecord::Data(vec![0x80]),
+        SpiRecord::Command(0x22),
+        SpiRecord::Data(vec![0xE0]),
+        SpiRecord::Command(0x20),
+        SpiRecord::Command(0x22),
+        SpiRecord::Data(vec![0xFF]),
+        SpiRecord::Command(0x20),
+        SpiRecord::Command(0x22),
+        SpiRecord::Data(vec![0x83]),
+        SpiRecord::Command(0x20),
+    ];
+    assert_eq!(*bus_backend.records.borrow(), partial_commands);
+
+    // Disabling the partial reset still allows initialization to pulse RST.
+    let mut reset = DigitalMock::new(&reset_pulse);
+    let mut bus = SpiBusWrapper::new(&bus_backend, TestDc(&bus_backend), reset.clone(), DummyPin);
+    let mut controller = controller.with_partial_reset(false);
+    controller
+        .init_sequence(&mut bus, &mut delay)
+        .await
+        .unwrap();
+    bus_backend.records.borrow_mut().clear();
+    controller
+        .trigger_refresh(&mut bus, &mut delay)
+        .await
+        .unwrap();
+    reset.done();
+    assert_eq!(*bus_backend.records.borrow(), partial_commands);
 }
 epd_test!(
     test_ssd1680_trigger_refresh_full_and_partial,
