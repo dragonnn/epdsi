@@ -32,7 +32,7 @@ optional = true
 
 [dev-dependencies]
 embedded-graphics = "0.8.1"
-embedded-hal-mock = "0.11.1"
+embedded-hal-mock = { version = "0.11.1", features = ["embedded-hal-async"] }
 pollster = "1"
 
 [features]

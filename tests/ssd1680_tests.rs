@@ -135,6 +135,20 @@ async fn ssd1680_trigger_refresh_full_and_partial_body() {
 
     // Partial mode
     bus_backend.records.borrow_mut().clear();
+    #[cfg(feature = "blocking")]
+    let busy_cycle = [
+        Transaction::get(State::Low),
+        Transaction::get(State::High),
+        Transaction::get(State::High),
+        Transaction::get(State::Low),
+    ];
+    #[cfg(not(feature = "blocking"))]
+    let busy_cycle = [
+        Transaction::wait_for_state(State::High),
+        Transaction::wait_for_state(State::Low),
+    ];
+    let mut busy = DigitalMock::new(&busy_cycle);
+    let mut bus = SpiBusWrapper::new(&bus_backend, TestDc(&bus_backend), reset.clone(), busy.clone());
     let mut controller = Ssd1680Controller::new(GDEM0213B74::WIDTH, GDEM0213B74::HEIGHT)
         .with_refresh_mode(Ssd1680RefreshMode::Partial);
     controller
@@ -142,17 +156,12 @@ async fn ssd1680_trigger_refresh_full_and_partial_body() {
         .await
         .unwrap();
     reset.done();
+    busy.done();
     let partial_commands = vec![
         SpiRecord::Command(0x3C),
         SpiRecord::Data(vec![0x80]),
         SpiRecord::Command(0x22),
-        SpiRecord::Data(vec![0xE0]),
-        SpiRecord::Command(0x20),
-        SpiRecord::Command(0x22),
         SpiRecord::Data(vec![0xFF]),
-        SpiRecord::Command(0x20),
-        SpiRecord::Command(0x22),
-        SpiRecord::Data(vec![0x83]),
         SpiRecord::Command(0x20),
     ];
     assert_eq!(*bus_backend.records.borrow(), partial_commands);
@@ -166,11 +175,14 @@ async fn ssd1680_trigger_refresh_full_and_partial_body() {
         .await
         .unwrap();
     bus_backend.records.borrow_mut().clear();
+    let mut busy = DigitalMock::new(&busy_cycle);
+    let mut bus = SpiBusWrapper::new(&bus_backend, TestDc(&bus_backend), reset.clone(), busy.clone());
     controller
         .trigger_refresh(&mut bus, &mut delay)
         .await
         .unwrap();
     reset.done();
+    busy.done();
     assert_eq!(*bus_backend.records.borrow(), partial_commands);
 }
 epd_test!(

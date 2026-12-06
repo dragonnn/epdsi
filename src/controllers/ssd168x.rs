@@ -18,6 +18,8 @@ use embedded_hal_async::digital::Wait;
 use crate::bus::{EpdBusError, SpiBusWrapper, ValidationError};
 use crate::traits::{ColorChannel, EpdController, EpdPanel, Gray4Registers};
 
+const BUSY_ASSERT_TIMEOUT_MS: u32 = 500;
+
 /// SSD168x Command Definitions
 pub mod cmd {
     /// Driver output control
@@ -83,7 +85,7 @@ pub mod cmd {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Ssd168xVariant {
-    /// SSD1680 IC variant (supports 176×296 RAM space, uses explicit power-stage commands 0xE0/0x83).
+    /// SSD1680 IC variant with a 176×296 RAM space.
     #[default]
     Ssd1680,
     /// SSD1681 IC variant (supports 200×200 RAM space, uses direct display update trigger 0xF7/0xFC).
@@ -1092,10 +1094,6 @@ where
             Ssd168xRefreshMode::Gray4Otp => 0xCF,
         };
 
-        // Every mode goes through the same per-variant power envelope. The vendor references
-        // activate the mode byte bare, but 0xC7 and 0xF4 are self-contained clock/analog
-        // sequences just like 0xF7 and the partial mode byte, so wrapping them in the SSD1680
-        // arm's 0xE0/0x83 is a superset of the vendor sequence rather than a change to it.
         match self.variant {
             Ssd168xVariant::Ssd1680 => {
                 // Good Display's own vendor demo (`Display_EPD_W21.cpp::EPD_Dis_Part`/
@@ -1113,6 +1111,15 @@ where
                     }
                     bus.send_command_with_data(cmd::BORDER_WAVEFORM_CONTROL, &[0x80])
                         .await?;
+
+                    // The SSD1680's 0xFF update handles analog power and the oscillator.
+                    bus.send_command_with_data(cmd::UPDATE_DISPLAY_CTRL2, &[mode_byte])
+                        .await?;
+                    bus.send_command(cmd::MASTER_ACTIVATE).await?;
+                    if !bus.wait_busy_assert(delay, true, BUSY_ASSERT_TIMEOUT_MS).await? {
+                        return Err(EpdBusError::Timeout);
+                    }
+                    return bus.wait_busy_with_delay(delay, true).await;
                 }
 
                 // Power on sequence
@@ -1122,8 +1129,7 @@ where
                 delay.delay_ms(1).await;
                 bus.wait_busy_with_delay(delay, true).await?;
 
-                // Display update sequence (Full: OTP LUT, Partial: built-in fast LUT,
-                // FastFull: OTP LUT reloaded at the overridden temperature, BaseMap: base-map load)
+                // Display update sequence for Full, FastFull and BaseMap.
                 bus.send_command_with_data(cmd::UPDATE_DISPLAY_CTRL2, &[mode_byte])
                     .await?;
                 bus.send_command(cmd::MASTER_ACTIVATE).await?;
